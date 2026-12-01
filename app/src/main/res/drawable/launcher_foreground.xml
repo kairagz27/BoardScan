@@ -1,0 +1,2 @@
+<inset xmlns:android="http://schemas.android.com/apk/res/android"
+    android:drawable="@drawable/glass_pawn_icon" android:inset="17dp" />

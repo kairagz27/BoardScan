@@ -1,0 +1,14 @@
+This Android app includes Stockfish 19, copyright (C) 2004–2026 the Stockfish developers.
+Stockfish is distributed under the GNU General Public License version 3 or (at your
+option) any later version. See LICENSE.txt and AUTHORS.txt in this directory.
+
+Exact unmodified Stockfish source:
+https://github.com/official-stockfish/Stockfish/tree/edb0d9db6731067ec50ce619ff372b463bc4dd5d
+https://github.com/official-stockfish/Stockfish/archive/edb0d9db6731067ec50ce619ff372b463bc4dd5d.tar.gz
+
+Corresponding Android build script and settings:
+https://github.com/kairagz27/BoardScan/tree/main/stockfish
+
+Bundled evaluation data:
+https://tests.stockfishchess.org/api/nn/nn-1a298aa575a0.nnue
+SHA-256: 1a298aa575a085434d29027978dc36867fe9c5bcea9376654b7a8eba1e52dfc2

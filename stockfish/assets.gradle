@@ -1,0 +1,55 @@
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.security.DigestInputStream
+import java.security.MessageDigest
+
+def networkName = 'nn-1a298aa575a0.nnue'
+def networkSize = 98511183L
+def networkSha256 = '1a298aa575a085434d29027978dc36867fe9c5bcea9376654b7a8eba1e52dfc2'
+def networkUrl = "https://tests.stockfishchess.org/api/nn/${networkName}".toString()
+def generatedAssets = rootProject.layout.projectDirectory.dir('.gradle/stockfish-assets')
+def networkFile = generatedAssets.file("stockfish/${networkName}").asFile
+
+def checksum = { File file ->
+    def digest = MessageDigest.getInstance('SHA-256')
+    file.withInputStream { stream ->
+        new DigestInputStream(stream, digest).transferTo(OutputStream.nullOutputStream())
+    }
+    digest.digest().encodeHex().toString()
+}
+
+def prepareNetwork = tasks.register('prepareStockfishNetwork') {
+    description = 'Stages the verified Stockfish NNUE weights for offline analysis.'
+    inputs.property('sha256', networkSha256)
+    inputs.property('url', networkUrl)
+    outputs.file(networkFile)
+
+    doLast {
+        def output = networkFile
+        if (output.length() == networkSize && checksum(output) == networkSha256) {
+            return
+        }
+        if (gradle.startParameter.offline) {
+            throw new GradleException("Download ${networkName} from ${networkUrl} to ${output} before an offline build.")
+        }
+        output.parentFile.mkdirs()
+        def download = Files.createTempFile(output.parentFile.toPath(), 'nnue-', '.tmp').toFile()
+        try {
+            def connection = URI.create(networkUrl).toURL().openConnection()
+            connection.connectTimeout = 15000
+            connection.readTimeout = 60000
+            connection.inputStream.withCloseable { stream ->
+                Files.copy(stream, download.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
+            if (download.length() != networkSize || checksum(download) != networkSha256) {
+                throw new GradleException("The Stockfish network download failed SHA-256 verification.")
+            }
+            Files.move(download.toPath(), output.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        } finally {
+            Files.deleteIfExists(download.toPath())
+        }
+    }
+}
+
+android.sourceSets.main.assets.srcDir(generatedAssets)
+tasks.named('preBuild').configure { dependsOn(prepareNetwork) }
