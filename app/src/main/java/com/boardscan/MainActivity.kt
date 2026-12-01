@@ -3,6 +3,7 @@ package com.boardscan
 import android.content.ClipData
 import android.content.Intent
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -65,17 +66,27 @@ class MainActivity : ComponentActivity() {
 
     private fun sharePgn() {
         val pgn = model.pgn() ?: return
+        try {
+            val intent = pgnShareIntent(pgn)
+            startActivity(Intent.createChooser(intent, "Поделиться PGN"))
+        } catch (error: java.io.IOException) {
+            Toast.makeText(this, "Не удалось подготовить файл PGN", Toast.LENGTH_LONG).show()
+        } catch (error: android.content.ActivityNotFoundException) {
+            Toast.makeText(this, "Не удалось открыть меню отправки", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun pgnShareIntent(pgn: String): Intent {
         val folder = File(cacheDir, "pgn").also { it.mkdirs() }
         val identifier = model.state.value.game?.id?.take(8) ?: "game"
         val file = File(folder, "BoardScan-$identifier.pgn").also { it.writeText(pgn) }
         val uri = FileProvider.getUriForFile(this, "$packageName.files", file)
-        val share = Intent(Intent.ACTION_SEND).apply {
+        return Intent(Intent.ACTION_SEND).apply {
             type = "application/x-chess-pgn"
             putExtra(Intent.EXTRA_STREAM, uri)
             putExtra(Intent.EXTRA_SUBJECT, "Партия BoardScan")
             clipData = ClipData.newRawUri(file.name, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        startActivity(Intent.createChooser(share, "Поделиться PGN"))
     }
 }

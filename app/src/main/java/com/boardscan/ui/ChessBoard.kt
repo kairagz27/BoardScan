@@ -44,6 +44,7 @@ internal fun ChessBoard(
     selected: Int? = null,
     onSquare: ((Int) -> Unit)? = null,
     compact: Boolean = false,
+    detectedColors: Map<Int, Boolean> = emptyMap(),
 ) {
     val animation = remember { Animatable(1f) }
     val destination = lastMove?.takeIf { it.length >= 4 }?.let {
@@ -92,6 +93,11 @@ internal fun ChessBoard(
                         }
                         val piece = cells.getOrNull(id) ?: '.'
                         if (piece != '.' && id != destination) renderPiece(piece, top, cell)
+                        if (piece == '.') detectedColors[id]?.let { white ->
+                            val center = top + Offset(cell * .5f, cell * .5f)
+                            drawCircle(if (white) LightSquare else Color(0xFF22242B), cell * .15f, center)
+                            drawCircle(Blue, cell * .15f, center, style = Stroke(cell * .045f))
+                        }
                     }
                     if (destination != null && source != null) {
                         val piece = cells.getOrNull(destination) ?: '.'
@@ -107,7 +113,12 @@ internal fun ChessBoard(
                     for (r in 0..7) Row {
                         for (c in 0..7) {
                             val i = index(r, c)
-                            val description = "${squareName(i)}, ${pieceLabel(cells.getOrNull(i) ?: '.')}"
+                            val piece = cells.getOrNull(i) ?: '.'
+                            val detected = detectedColors[i]
+                            val label = if (piece == '.' && detected != null) {
+                                if (detected) "белая фигура, тип не указан" else "чёрная фигура, тип не указан"
+                            } else pieceLabel(piece)
+                            val description = "${squareName(i)}, $label"
                             Box(Modifier.size(cellDp).then(
                                 if (onSquare != null) Modifier.clickable { onSquare(i) }
                                     .semantics { contentDescription = description }

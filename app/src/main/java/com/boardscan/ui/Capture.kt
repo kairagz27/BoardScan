@@ -12,6 +12,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -33,6 +34,12 @@ internal fun CaptureScreen(ui: ModelState, model: BoardScanModel) {
     var flipped by remember { mutableStateOf(false) }
     val scroll = rememberScrollState()
     LaunchedEffect(live) { scroll.scrollTo(0) }
+    LaunchedEffect(ui.stableFrameClock) {
+        ui.stableFrameClock?.let { clock ->
+            withFrameNanos { }
+            model.positionDisplayed(clock)
+        }
+    }
 
     Column(
         Modifier.fillMaxSize().verticalScroll(scroll).padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 23.dp),
@@ -99,8 +106,14 @@ internal fun CaptureScreen(ui: ModelState, model: BoardScanModel) {
                     FilterChip(!state.standard, { model.standard(false) }, label = { Text("Произвольная") })
                 }
                 if (!state.standard) {
-                    ChessBoard(state.cells, Modifier.fillMaxWidth(), selected = editing, onSquare = { editing = it }, compact = true)
-                    Text("Коснитесь клетки, чтобы изменить фигуру.", color = Secondary, fontSize = 13.sp)
+                    ChessBoard(state.cells, Modifier.fillMaxWidth(), selected = editing, onSquare = { editing = it },
+                        compact = true, detectedColors = state.detectedColors)
+                    val unconfirmed = state.detectedColors.keys.count { state.cells[it] == '.' }
+                    Text(
+                        if (unconfirmed > 0) "Кружки обозначают фигуры, тип которых нужно указать."
+                        else "Коснитесь клетки, чтобы изменить фигуру.",
+                        color = Secondary, fontSize = 13.sp,
+                    )
                     GlassPanel(Modifier.fillMaxWidth()) {
                         Text("Чей ход", color = Foreground, fontWeight = FontWeight.SemiBold)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -118,7 +131,7 @@ internal fun CaptureScreen(ui: ModelState, model: BoardScanModel) {
                                 }
                                 FilterChip(right in state.castle, { model.castle(right) },
                                     label = { Text(right.toString()) },
-                                    modifier = Modifier.semantics { androidx.compose.ui.semantics.SemanticsProperties.ContentDescription.let { this[it] = listOf(explanation) } })
+                                    modifier = Modifier.semantics { contentDescription = explanation })
                             }
                         }
                         OutlinedTextField(
@@ -178,7 +191,8 @@ private fun PieceDialog(index: Int, dismiss: () -> Unit, pick: (Char) -> Unit) {
                 Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 for (piece in set) Box(
-                    Modifier.weight(1f).height(47.dp).clickable(onClickLabel = pieceLabel(piece)) { pick(piece) },
+                    Modifier.weight(1f).height(47.dp).clickable { pick(piece) }
+                        .semantics { contentDescription = pieceLabel(piece) },
                     contentAlignment = Alignment.Center,
                 ) { Piece(piece, Modifier.size(34.dp)) }
             }

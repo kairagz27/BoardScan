@@ -12,6 +12,8 @@ import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
 import androidx.camera.core.UseCaseGroup
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.video.FileOutputOptions
 import androidx.camera.video.Quality
@@ -74,6 +76,7 @@ internal fun CameraSurface(state: CaptureState, model: BoardScanModel, modifier:
                 CameraPreview(
                     modifier = Modifier.fillMaxSize(),
                     target = state.recordingFile,
+                    videoEnabled = state.record,
                     onFrame = model::submit,
                     onError = model::cameraFailure,
                     onRecordingStarted = model::recordingStarted,
@@ -94,6 +97,7 @@ internal fun CameraSurface(state: CaptureState, model: BoardScanModel, modifier:
 private fun CameraPreview(
     modifier: Modifier,
     target: File?,
+    videoEnabled: Boolean,
     onFrame: (GrayFrame) -> Unit,
     onError: () -> Unit,
     onRecordingStarted: () -> Unit,
@@ -109,6 +113,7 @@ private fun CameraPreview(
     }
     val capture = remember { VideoCapture.withOutput(Recorder.Builder().setQualitySelector(QualitySelector.from(Quality.HD)).build()) }
     var bound by remember { mutableStateOf(false) }
+    var recorderBound by remember { mutableStateOf(false) }
     val frameCallback by rememberUpdatedState(onFrame)
     val errorCallback by rememberUpdatedState(onError)
     val startCallback by rememberUpdatedState(onRecordingStarted)
@@ -117,7 +122,7 @@ private fun CameraPreview(
 
     AndroidView(factory = { view }, modifier = modifier)
 
-    DisposableEffect(view, owner) {
+    DisposableEffect(view, owner, videoEnabled) {
         val future = ProcessCameraProvider.getInstance(context)
         val main = ContextCompat.getMainExecutor(context)
         val worker = Executors.newSingleThreadExecutor()
@@ -133,7 +138,9 @@ private fun CameraPreview(
             try {
                 val previewUseCase = Preview.Builder().build().also { it.surfaceProvider = view.surfaceProvider }
                 val analysisUseCase = ImageAnalysis.Builder()
-                    .setTargetResolution(Size(960, 720))
+                    .setResolutionSelector(ResolutionSelector.Builder().setResolutionStrategy(
+                        ResolutionStrategy(Size(960, 720), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER),
+                    ).build())
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .build()
                 analysisUseCase.setAnalyzer(worker) { image ->
@@ -143,9 +150,19 @@ private fun CameraPreview(
                 }
                 preview = previewUseCase
                 analysis = analysisUseCase
-                val group = UseCaseGroup.Builder().setViewPort(viewport)
-                    .addUseCase(previewUseCase).addUseCase(analysisUseCase).addUseCase(capture).build()
-                cameraProvider.bindToLifecycle(owner, CameraSelector.DEFAULT_BACK_CAMERA, group)
+                fun group(includeVideo: Boolean) = UseCaseGroup.Builder().setViewPort(viewport)
+                    .addUseCase(previewUseCase).addUseCase(analysisUseCase).apply {
+                        if (includeVideo) addUseCase(capture)
+                    }.build()
+                if (videoEnabled) {
+                    try {
+                        cameraProvider.bindToLifecycle(owner, CameraSelector.DEFAULT_BACK_CAMERA, group(true))
+                        recorderBound = true
+                    } catch (error: IllegalArgumentException) {
+                        Log.w("BoardScan", "Device cannot bind simultaneous recording and analysis", error)
+                        cameraProvider.bindToLifecycle(owner, CameraSelector.DEFAULT_BACK_CAMERA, group(false))
+                    }
+                } else cameraProvider.bindToLifecycle(owner, CameraSelector.DEFAULT_BACK_CAMERA, group(false))
                 bound = true
             } catch (error: RuntimeException) {
                 Log.e("BoardScan", "Camera binding failed", error)
@@ -163,6 +180,8 @@ private fun CameraPreview(
         }, main)
         onDispose {
             disposed = true
+            bound = false
+            recorderBound = false
             recording[0]?.stop()
             recording[0] = null
             view.removeOnLayoutChangeListener(layout)
@@ -176,8 +195,12 @@ private fun CameraPreview(
         }
     }
 
-    LaunchedEffect(target, bound) {
+    LaunchedEffect(target, bound, recorderBound) {
         if (!bound || target == null || recording[0] != null) return@LaunchedEffect
+        if (!recorderBound) {
+            doneCallback(target, false)
+            return@LaunchedEffect
+        }
         try {
             recording[0] = capture.output.prepareRecording(context, FileOutputOptions.Builder(target).build())
                 .start(ContextCompat.getMainExecutor(context)) { event ->

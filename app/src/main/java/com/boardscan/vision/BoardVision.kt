@@ -63,7 +63,7 @@ class BoardVision {
         require(pieces.size == 64)
         val last = observed ?: return
         if (last.calibration.corners != calibration.corners) return
-        model?.learn(last.features, calibration, pieces)
+        model?.learn(last.features, calibration, pieces, confirmed = true)
     }
 
     @Synchronized
@@ -124,12 +124,7 @@ class BoardVision {
         val cells = List(64) { index ->
             val (x, y) = physicalSquare(index, applied.calibration.quarterTurns)
             val feature = applied.features[y * 8 + x]
-            val occupied = model.occupancy(feature)
-            val whiteShare = model.whiteShare(feature.tone)
-            val piece = if (occupied >= 0.73f) {
-                model.identify(feature, white = whiteShare > 0.5f)
-            } else null
-            VisionCell(1 - occupied, occupied * whiteShare, occupied * (1 - whiteShare), piece)
+            model.evidence(feature)
         }
         return VisionReading(cells, timestampMs, status, applied.calibration, applied.orientationConfident)
     }
@@ -267,15 +262,13 @@ private class ExposureModel private constructor(val floors: FloatArray) {
     private var lightTone = max(187f, floors.max() * 0.93f + 20f)
     private var templates = emptyList<Template>()
     private val emptySamples = arrayOfNulls<SquareFeatures>(64)
+    private val occupiedSamples = arrayOfNulls<Template>(64)
     var hasReversedPolarity = false
 
     fun occupancy(square: SquareFeatures): Float {
         val generic = probability((square.score - occupancyCenter) / occupancySpread)
         val knownEmpty = emptySamples[square.index] ?: return generic
-        val textureDistance = square.shape.indices.sumOf { i ->
-            abs(square.shape[i] - knownEmpty.shape[i]).toDouble()
-        }.toFloat() / square.shape.size
-        val distance = textureDistance + abs(square.tone - knownEmpty.tone) / 240
+        val distance = featureDistance(square, knownEmpty)
         val floorAgreement = ((0.13f - distance) / 0.10f).coerceIn(0f, 1f)
         return generic * (1f - 0.93f * floorAgreement)
     }
@@ -285,12 +278,36 @@ private class ExposureModel private constructor(val floors: FloatArray) {
         return probability((tone - midpoint) / max(11f, (lightTone - darkTone) * 0.14f))
     }
 
-    fun learn(features: List<SquareFeatures>, calibration: BoardCalibration, pieces: List<Char?>) {
+    fun evidence(square: SquareFeatures): VisionCell {
+        val occupied = occupancy(square)
+        val whiteShare = whiteShare(square.tone)
+        val piece = if (occupied >= 0.73f) identify(square, white = whiteShare > 0.5f) else null
+        val generic = VisionCell(1 - occupied, occupied * whiteShare, occupied * (1 - whiteShare), piece)
+        val confirmed = occupiedSamples[square.index] ?: return generic
+        val confidence = if (confirmed.piece.isUpperCase()) generic.white else generic.black
+        if (confidence >= 0.68f) return generic
+        // A stable low-contrast exemplar can prevent a standing piece from being mistaken for empty floor.
+        val distance = featureDistance(square, confirmed.feature)
+        val blend = ((0.08f - distance) / 0.065f).coerceIn(0f, 1f) * 0.80f
+        val white = if (confirmed.piece.isUpperCase()) 0.88f else 0.04f
+        val black = if (confirmed.piece.isLowerCase()) 0.88f else 0.04f
+        return VisionCell(
+            generic.empty * (1 - blend) + 0.08f * blend,
+            generic.white * (1 - blend) + white * blend,
+            generic.black * (1 - blend) + black * blend,
+            piece,
+        )
+    }
+
+    fun learn(features: List<SquareFeatures>, calibration: BoardCalibration, pieces: List<Char?>, confirmed: Boolean = false) {
         val mapped = pieces.indices.map { index ->
             val (x, y) = physicalSquare(index, calibration.quarterTurns)
             pieces[index] to features[y * 8 + x]
         }
         mapped.forEach { (piece, feature) -> emptySamples[feature.index] = feature.takeIf { piece == null } }
+        if (confirmed) mapped.forEach { (piece, feature) ->
+            occupiedSamples[feature.index] = piece?.let { Template(it, feature) }
+        }
         val floorNoise = mapped.filter { it.first == null }.map { it.second.score }
         val solids = mapped.filter { it.first != null }.map { it.second.score }
         if (solids.size >= 2 && floorNoise.size >= 8) {
@@ -344,6 +361,13 @@ private class ExposureModel private constructor(val floors: FloatArray) {
     }
 
     private data class Template(val piece: Char, val feature: SquareFeatures)
+
+    private fun featureDistance(observed: SquareFeatures, sample: SquareFeatures): Float {
+        val texture = observed.shape.indices.sumOf { i ->
+            abs(observed.shape[i] - sample.shape[i]).toDouble()
+        }.toFloat() / observed.shape.size
+        return texture + abs(observed.tone - sample.tone) / 200 + abs(observed.coverage - sample.coverage) * 0.18f
+    }
 
     companion object {
         fun from(patches: Array<FloatArray>): ExposureModel {

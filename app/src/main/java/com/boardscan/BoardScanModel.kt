@@ -46,6 +46,7 @@ internal data class CaptureState(
     val error: String? = null,
     val revision: Int = 0,
     val positionEdited: Boolean = false,
+    val detectedColors: Map<Int, Boolean> = emptyMap(),
 )
 
 internal data class ModelState(
@@ -59,12 +60,14 @@ internal data class ModelState(
     val analysisProgress: Pair<Int, Int>? = null,
     val analysisError: String? = null,
     val latencyMs: Long? = null,
+    val stableFrameClock: Long? = null,
     val notice: String? = null,
 )
 
-internal class BoardScanModel(private val app: Application) : AndroidViewModel(app) {
+internal class BoardScanModel(private val app: Application, private val dao: GameDao) : AndroidViewModel(app) {
+    constructor(app: Application) : this(app, BoardScanDatabase.obtain(app).games())
+
     private val prefs = app.getSharedPreferences("boardscan", 0)
-    private val dao = BoardScanDatabase.obtain(app).games()
     private val _state = MutableStateFlow(ModelState(if (prefs.getBoolean("welcomed", false)) Page.Home else Page.Welcome))
     val state = _state.asStateFlow()
     val history = dao.observe().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -130,7 +133,21 @@ internal class BoardScanModel(private val app: Application) : AndroidViewModel(a
         }
     }
 
-    fun submit(frame: GrayFrame) { cameraFrames.trySend(frame) }
+    fun submit(frame: GrayFrame) {
+        val received = SystemClock.elapsedRealtime()
+        val timestamp = frame.timestampMs.takeIf { received - it in 0..1_500 } ?: received
+        cameraFrames.trySend(frame.copy(timestampMs = timestamp))
+    }
+
+    fun positionDisplayed(firstStable: Long) {
+        val latency = SystemClock.elapsedRealtime() - firstStable
+        if (latency !in 0..5_000) return
+        _state.update { current ->
+            if (current.stableFrameClock != firstStable) current
+            else current.copy(latencyMs = latency, stableFrameClock = null)
+        }
+        Log.i("BoardScan", "Stable eligible camera frame to displayed position: ${latency} ms")
+    }
 
     fun input(mode: BoardInput) {
         _state.update { ui ->
@@ -198,7 +215,7 @@ internal class BoardScanModel(private val app: Application) : AndroidViewModel(a
 
     fun standard(value: Boolean) {
         edit { it.copy(standard = value, cells = if (value) ChessPosition.parse(START_FEN).cells else List(64) { '.' },
-            positionEdited = false, orientationReady = it.orientationManual, revision = it.revision + 1) }
+            positionEdited = false, detectedColors = emptyMap(), orientationReady = it.orientationManual, revision = it.revision + 1) }
         refreshVideoSetup()
     }
 
@@ -386,6 +403,13 @@ internal class BoardScanModel(private val app: Application) : AndroidViewModel(a
                 val orientation = s.orientationManual || reading?.orientationConfident == true
                 val cells = if (!s.standard && !s.positionEdited && ready)
                     reading.cells.map { it.piece ?: '.' } else s.cells
+                val detectedColors = if (!s.standard && ready && orientation) {
+                    reading.cells.mapIndexedNotNull { index, cell ->
+                        val occupied = maxOf(cell.white, cell.black)
+                        if (occupied >= .58f && occupied - cell.empty >= .20f) index to (cell.white > cell.black)
+                        else null
+                    }.toMap()
+                } else emptyMap()
                 withContext(Dispatchers.Main.immediate) {
                     updateCaptureIfCurrent(s) { latest ->
                         val status = when {
@@ -397,7 +421,7 @@ internal class BoardScanModel(private val app: Application) : AndroidViewModel(a
                         }
                         latest.copy(calibration = reading?.calibration ?: board, orientationReady = orientation,
                             visionReady = ready, frameRatio = ratio, videoPreview = preview, status = status,
-                            cells = if (latest.positionEdited) latest.cells else cells)
+                            cells = if (latest.positionEdited) latest.cells else cells, detectedColors = detectedColors)
                     }
                 }
                 return@withLock
@@ -423,9 +447,8 @@ internal class BoardScanModel(private val app: Application) : AndroidViewModel(a
                 }
                 val updated = updateCaptureIfCurrent(s) { it.copy(status = status, frameRatio = ratio) }
                 if (!updated) return@withContext
-                val now = SystemClock.elapsedRealtime()
                 val clockZero = recordingSince ?: liveSince
-                val timestamp = if (imported) frame.timestampMs else (now - clockZero).coerceAtLeast(0)
+                val timestamp = if (imported) frame.timestampMs else (frame.timestampMs - clockZero).coerceAtLeast(0)
                 val current = active ?: return@withContext
                 if (signal.status == RecognitionStatus.CONFIRMED) {
                     for (move in signal.moves) {
@@ -433,9 +456,8 @@ internal class BoardScanModel(private val app: Application) : AndroidViewModel(a
                         current.game.play(move, maxOf(timestamp, current.game.moves.lastOrNull()?.timestampMs ?: 0))
                     }
                     active = current.copy(disputes = current.disputes.filter { it.index < ui.moves.size })
-                    // Camera timestamps use the sensor clock, which is compared only when it shares elapsedRealtime.
-                    val lag = (now - signal.firstStableTimestampMs).takeIf { !imported && it in 0..5_000 }
-                    _state.update { it.copy(latencyMs = lag) }
+                    val stableClock = signal.firstStableTimestampMs.takeUnless { imported || it == 0L }
+                    _state.update { it.copy(stableFrameClock = stableClock) }
                     publishGame()
                     if (current.game.result != "*") finish(current.game.result)
                 } else if (signal.alternatives.isNotEmpty() &&
