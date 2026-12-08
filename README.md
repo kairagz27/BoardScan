@@ -1,35 +1,57 @@
 # BoardScan
 
-BoardScan переносит ходы с физической шахматной доски на экран Android. Приложение работает с задней камерой и с импортированным MP4. Партии и таймкоды сохраняются на устройстве. После завершения доступны локальный анализ Stockfish, исправление ходов и отправка PGN.
+**Turn a game played on a physical chessboard into a shareable PGN.** BoardScan is an Android prototype that tracks moves from the rear camera or an imported MP4, saves the game and move timestamps on the device, and lets you correct the move list before reviewing it with offline Stockfish.
 
-## Сборка
+Kotlin · Jetpack Compose · CameraX · Room · chesslib · Stockfish (UCI)
 
-Нужны JDK 17 или 21 и Android SDK 36. Задайте `ANDROID_HOME` или откройте проект в Android Studio, чтобы указать путь к SDK. При первой сборке Gradle скачивает зависимости и официальную сеть Stockfish NNUE.
+[Sample board video](app/src/androidTest/assets/boardscan-synthetic-replay.mp4) · [Try the demo](#try-the-demo) · [Architecture](#architecture) · [Verification](#verification) · [Русский](README.ru.md)
 
-```powershell
-.\gradlew.bat :app:assembleDebug
-.\gradlew.bat :app:testDebugUnitTest
-.\gradlew.bat :app:connectedDebugAndroidTest
+## My contribution
+
+I'm **[Agzam Kairbek](https://github.com/kairagz27)**, the developer and maintainer of BoardScan. I built it to save and review games with friends without entering every move by hand.
+
+- **Board capture and calibration.** Connected a CameraX feed and an MP4 decoder to the same vision code. The app detects the board and orientation when it can, with a manual fallback for the four corners and the a1 square. [Frame sources](app/src/main/java/com/boardscan/vision/FrameSources.kt) · [Board detection](app/src/main/java/com/boardscan/vision/BoardDetector.kt)
+- **Recognition constrained by chess rules.** The recognizer compares the observed squares with positions reachable through legal moves and waits for stable evidence. It does not commit a move when the board is obstructed or the evidence is ambiguous. [Move recognizer](app/src/main/java/com/boardscan/chess/MoveRecognizer.kt) · [Recognition tests](app/src/test/java/com/boardscan/chess/MoveRecognizerTest.kt)
+- **Local review and export.** Wired move corrections, Room history and PGN sharing into the Android flow. Stockfish runs on-device as a separate process over UCI. [Game storage](app/src/main/java/com/boardscan/data/GameStore.kt) · [Stockfish integration](app/src/main/java/com/boardscan/engine/StockfishEngine.kt)
+
+## Architecture
+
+```mermaid
+flowchart LR
+    Cam["CameraX"] --> Vision["Board geometry + square evidence"]
+    MP4["Local MP4"] --> Vision
+    Vision --> Recognizer["Candidate legal moves + stability check"]
+    Recognizer --> Game["Move history + correction"]
+    Game --> Room[("Room: saved games and timestamps")]
+    Game --> PGN["PGN export"]
+    Game --> UCI["Stockfish over UCI · analysis"]
 ```
 
-APK находится в `app/build/outputs/apk/debug/app-debug.apk`. Сборка поддерживает Android 10 и новее на устройствах ARM64 и эмуляторах x86_64. Команды на macOS или Linux используют `./gradlew`. Инструментальные тесты требуют подключённое Android-устройство или запущенный эмулятор.
+The app uses square occupancy and piece-color evidence to narrow legal moves from the current position. For a non-standard starting position, the user can supply missing piece types and set the side to move, castling rights and en passant target. That fallback keeps uncertain readings editable.
 
-[Сборка и лицензия Stockfish](stockfish/README.md).
+## Try the demo
 
-## Демо с физической доской
+Build with JDK 17 or 21 and Android SDK 36. Android 10+ is supported on ARM64 devices and x86_64 emulators. The first build downloads Gradle dependencies and the official Stockfish NNUE network. Analysis runs offline after installation.
 
-1. Закрепите телефон на штативе и поместите в кадр все четыре угла доски. Выберите «Сканировать доску» и разрешите камеру.
-2. Дождитесь сетки. При необходимости укажите четыре угла по часовой стрелке от верхнего левого и отметьте a1. Перед стартом можно включить видеозапись.
-3. Начните партию. Сыграйте e4, e5, Nf3 и Nc6. После каждого хода оставьте доску полностью открытой на секунду.
-4. Выберите «Завершить партию» и задайте результат. Откройте «Разобрать партию» и дождитесь графика Stockfish. Проверьте рекомендации и нажмите «Поделиться PGN».
+```sh
+./gradlew :app:assembleDebug
+```
 
-Для прогона через импорт используйте [тестовое видео](app/src/androidTest/assets/boardscan-synthetic-replay.mp4). В нём шесть полуходов. Для произвольной позиции обозначенные кружками клетки требуют указания типа фигуры. Сторону хода, права рокировки и клетку взятия на проходе можно задать в настройке позиции.
+On Windows use `gradlew.bat`. The APK is at `app/build/outputs/apk/debug/app-debug.apk`.
 
-## Проверка
+1. Download the [synthetic board recording](app/src/androidTest/assets/boardscan-synthetic-replay.mp4) and import it into BoardScan.
+2. Confirm the board setup and start the replay. The expected move list is **1. e4 e5 2. Nf3 Nc6 3. Bb5 a6**.
+3. Finish the game, open the Stockfish review and export the PGN.
 
-- 23 локальных теста прошли. Они покрывают поиск и калибровку доски, перекрытие кадра, смещение камеры, произвольную FEN, взятие, рокировку, взятие на проходе, превращение, пропуск полухода, исправление и анализ UCI.
-- Декодированное синтетическое видео дало 6 из 6 ожидаемых ходов в общем анализаторе. От первого устойчивого кадра до подтверждения прошло по 400 мс при выборке каждые 200 мс. В эти замеры не входят декодирование и обновление интерфейса.
-- На двух фотографиях реальных комплектов автоматически найдены границы и ориентация. После подтверждения стартовой расстановки занятость и цвет совпали на всех клетках обоих калибровочных снимков. [Снимок из набора ChessCog](https://georg.woelflein.eu/blog/2021/chesscog/) и [фотография Луиса Дантаса](https://commons.wikimedia.org/wiki/File:Xadrez_inicial.jpg).
-- Независимый парсер python-chess воспроизвёл четыре PGN. Совпали начальная позиция, последовательность ходов, финальная позиция и результат.
-- На эмуляторе Android 16 проверены запуск приложения, приветствие, главный экран, импорт, авторазметка и первые ходы тестового видео. Нативный Android Stockfish загрузил сеть, нашёл мат в один ход и правильно распознал мат в терминальной позиции.
-- На Xiaomi 15 остаётся проверить живое распознавание, запись, устойчивость на разных комплектах и задержку до отображения хода. Приложение показывает эту задержку рядом со статусом после подтверждённого хода с камеры.
+For a physical board, keep all four corners visible and steady. See the [Russian setup guide](README.ru.md#демо-с-физической-доской) for camera calibration and the example game.
+
+## Verification
+
+- The documented run passed **23 local tests**, including calibration, occlusion, camera shifts, special moves, corrections and UCI analysis.
+- The shared analyzer recovered **6/6 expected half-moves** from the synthetic video. The measured confirmation interval was **400 ms from the first stable frame** with 200 ms frame sampling. It excludes decoding and UI updates, so it is not live camera latency.
+- Board boundaries and orientation were detected on two photos of real chess sets. A separate parser replayed four exported PGNs and matched their moves, starting and final positions, and results.
+- An Android 16 emulator was used to check app launch, video import, automatic calibration and the first replayed moves. Native Stockfish loaded its network and correctly handled mate test positions.
+
+[Android replay test source](app/src/androidTest/java/com/boardscan/VideoReplayAndroidTest.kt) · [Stockfish Android test](app/src/androidTest/java/com/boardscan/engine/StockfishAndroidTest.kt) · [Build and license for bundled Stockfish](stockfish/README.md)
+
+**Still to verify:** live recognition and recording on a physical Xiaomi 15, robustness across different sets and lighting, and end-to-end time from physical move to display.
